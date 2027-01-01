@@ -5,7 +5,7 @@ let s:defaults = {
     \ 'path': 'rga', 'asic': 'gfx1100', 'model': '6_0', 'entry': 'main',
     \ 'offline': 1, 'args': [], 'defines': [], 'include_paths': [],
     \ 'auto': 0, 'split': 'vertical rightbelow', 'quickfix': 1,
-    \ 'filetype': 'rdna' }
+    \ 'comments': 0, 'filetype': 'rdna' }
 
 " Stages are named as in HLSL, and GLSL (and RGA) names are aliases of them.
 let s:glsl_flags = {
@@ -22,7 +22,12 @@ endfor
 let s:asics = ['gfx1100', 'gfx1101', 'gfx1102', 'gfx1103', 'gfx1150',
     \ 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1200', 'gfx1201']
 
-let s:isa_buffer = -1
+let s:names = {'isa': 'rga://isa', 'before': 'rga://before'}
+
+" What is shown now, and what has been compiled for each shader, entry point
+" and GPU: the current result, the one before it, and optionally a pinned one.
+let s:view = {}
+let s:history = {}
 let s:run = {}
 let s:log = []
 let s:writing = 0
@@ -80,6 +85,49 @@ endfunction
         setlocal buftype=nofile bufhidden=wipe noswapfile nobuflisted
         call setline(1, s:log)
         setlocal nomodifiable
+    endfunction
+
+    " Later results are compared with the pinned one, instead of the one before.
+    function! rga#Pin(unpin) abort
+        if empty(s:view)
+            return s:Error('nothing has been compiled yet')
+        endif
+        let history = s:history[s:view.key]
+        if a:unpin
+            silent! unlet history.pinned
+        else
+            let history.pinned = history.current
+        endif
+        call s:Render()
+        echo 'RGA: ' . (a:unpin ? 'unpinned ' : 'pinned ') . s:view.title
+    endfunction
+
+    function! rga#ToggleDiff() abort
+        if empty(s:view)
+            return s:Error('nothing has been compiled yet')
+        endif
+        let window = win_getid()
+        let before = bufwinid(s:names.before)
+        if before >= 0
+            call win_gotoid(before)
+            diffoff
+            close
+            if win_gotoid(bufwinid(s:names.isa))
+                diffoff
+                setlocal nowrap nofoldenable
+            endif
+        elseif empty(s:Baseline())
+            return s:Error('nothing to compare with yet, change the shader or use :RgaPin')
+        else
+            call s:ShowWindow('isa', window, s:view.split)
+            call s:ShowWindow('before', bufwinid(s:names.isa), 'vertical leftabove')
+            call s:Render()
+            for name in ['before', 'isa']
+                call win_gotoid(bufwinid(s:names[name]))
+                diffthis
+            endfor
+        endif
+        call win_gotoid(window)
     endfunction
 
     function! rga#Complete(lead, line, position) abort
@@ -364,6 +412,7 @@ endfunction
         let s:run = {'settings': a:settings, 'source': source,
             \ 'directory': directory, 'copies': {}, 'window': win_getid(),
             \ 'split': s:Option('split'), 'quickfix': s:Option('quickfix'),
+            \ 'comments': s:Option('comments'),
             \ 'filetype': s:Option('filetype'), 'start': reltime()}
 
         call s:Launch(s:run, [exepath(path)] + s:Arguments(s:run) + args)
@@ -384,7 +433,8 @@ endfunction
         let settings = a:run.settings
         let includes = map(copy(s:Option('include_paths')),
             \ 'substitute(fnamemodify(expand(v:val), ":p"), "[/\\\\]$", "", "")')
-        let output = ['-c', settings.asic, '--isa', a:run.directory . '/out.isa']
+        let output = ['-c', settings.asic, '--isa', a:run.directory . '/out.isa',
+            \ '-a', a:run.directory . '/out.csv']
 
         if settings.language ==# 'glsl'
             let name = 'shader.' . settings.model
@@ -456,7 +506,9 @@ endfunction
         " RGA exits with 0 even if it fails, so look for what it has written.
         let isa = []
         for file in sort(glob(directory . '/*.isa', 1, 1))
-            let isa += s:Read(file)
+            let statistics = fnamemodify(file, ':r') . '.csv'
+            call add(isa, {'name': fnamemodify(file, ':t:r'), 'lines': s:Read(file),
+                \ 'statistics': filereadable(statistics) ? s:ParseStatistics(s:Read(statistics)) : {}})
         endfor
 
         " If a graphics shader has an error then RGA only complains about not
@@ -475,11 +527,11 @@ endfunction
         let title = printf('%s: %s (%s, %s)', fnamemodify(a:run.source, ':t'),
             \ settings.entry, settings.model, settings.asic)
         if empty(isa)
-            call s:MarkStale()
+            call s:MarkOutdated()
             call s:ShowItems(items, a:run.quickfix)
             call s:Error('failed to compile ' . title)
         else
-            call s:ShowIsa(a:run, ['; ' . title, ''] + isa)
+            call s:ShowIsa(a:run, title, isa)
             call s:ShowItems(items, 0)
             redraw
             echo printf('RGA: %s in %.2f s%s', title, reltimefloat(reltime(a:run.start)),
@@ -557,43 +609,134 @@ endfunction
         endif
     endfunction
 
-    function! s:ShowIsa(run, lines) abort
-        if !bufloaded(s:isa_buffer)
-            let s:isa_buffer = bufadd('rga://isa')
-            call setbufvar(s:isa_buffer, '&buftype', 'nofile')
-            call setbufvar(s:isa_buffer, '&swapfile', 0)
-            silent call bufload(s:isa_buffer)
-            call setbufvar(s:isa_buffer, '&bufhidden', 'hide')
-            call setbufvar(s:isa_buffer, '&undolevels', -1)
-            call setbufvar(s:isa_buffer, '&filetype', a:run.filetype)
+    function! s:ShowIsa(run, title, isa) abort
+        let settings = a:run.settings
+        let key = join([tolower(tr(a:run.source, '\', '/')), settings.entry,
+            \ settings.stage, settings.asic], '|')
+        let history = get(s:history, key, {})
+        let s:history[key] = history
+        " Compiling without changing anything shouldn't lose what was before.
+        if has_key(history, 'current') && history.current !=# a:isa
+            let history.previous = history.current
         endif
+        let history.current = a:isa
 
-        " Lines are replaced in place, as that keeps the view where it was.
-        call setbufvar(s:isa_buffer, '&modifiable', 1)
-        call setbufline(s:isa_buffer, 1, a:lines)
-        silent call deletebufline(s:isa_buffer, len(a:lines) + 1, '$')
-        call setbufvar(s:isa_buffer, '&modifiable', 0)
-
-        if bufwinid(s:isa_buffer) < 0
-            let window = win_getid()
-            call win_gotoid(a:run.window)
-            execute 'keepalt' a:run.split 'split'
-            execute 'keepalt buffer' s:isa_buffer
-            setlocal nowrap nofoldenable nospell
-            call win_gotoid(window)
-        endif
+        let s:view = {'key': key, 'title': a:title, 'outdated': 0, 'split': a:run.split,
+            \ 'comments': a:run.comments, 'filetype': a:run.filetype}
+        call s:Render()
+        call s:ShowWindow('isa', a:run.window, a:run.split)
     endfunction
 
     " Old ISA is kept when compilation fails, but shouldn't be mistaken for new.
-    function! s:MarkStale() abort
-        if !bufloaded(s:isa_buffer)
+    function! s:MarkOutdated() abort
+        if !empty(s:view)
+            let s:view.outdated = 1
+            call s:Render()
+        endif
+    endfunction
+
+    function! s:Baseline() abort
+        let history = s:history[s:view.key]
+        return get(history, 'pinned', get(history, 'previous', []))
+    endfunction
+
+    function! s:Render() abort
+        let history = s:history[s:view.key]
+        let baseline = s:Baseline()
+        let pinned = has_key(history, 'pinned')
+        call s:SetBuffer('isa', ['; ' . (s:view.outdated ? 'OUTDATED ' : '') . s:view.title]
+            \ + s:Format(history.current, baseline, pinned))
+        if bufwinid(s:names.before) >= 0
+            let title = empty(baseline) ? '; NOTHING BEFORE ' :
+                \ pinned ? '; PINNED ' : '; BEFORE '
+            call s:SetBuffer('before', [title . s:view.title] + s:Format(baseline, [], 0))
+            diffupdate
+        endif
+    endfunction
+
+    function! s:Format(isa, baseline, pinned) abort
+        let lines = []
+        for part in a:isa
+            let same = filter(copy(a:baseline), 'v:val.name ==# part.name')
+            let before = empty(same) ? {} : same[0].statistics
+            if len(a:isa) > 1
+                let lines += ['; ' . part.name]
+            endif
+            let lines += s:FormatStatistics(part.statistics, before, a:pinned) + ['']
+            " These are the address and encoding, labels are used for branches.
+            let lines += s:view.comments ? part.lines :
+                \ map(copy(part.lines), 'substitute(v:val, "\\s*// \\x\\{12}:.*$", "", "")')
+        endfor
+        return lines
+    endfunction
+
+    " Turns a header and a line of values into a dictionary.
+    function! s:ParseStatistics(lines) abort
+        let statistics = {}
+        if len(a:lines) >= 2
+            let values = split(a:lines[1], ',', 1)
+            for [index, name] in map(split(a:lines[0], ',', 1), '[v:key, v:val]')
+                " Anything which isn't known is written as N/A.
+                if get(values, index, '') =~# '^\d\+$'
+                    let statistics[name] = str2nr(values[index])
+                endif
+            endfor
+            if has_key(statistics, 'VGPR_SPILLS') && has_key(statistics, 'SGPR_SPILLS')
+                let statistics.SPILLS = statistics.VGPR_SPILLS + statistics.SGPR_SPILLS
+            endif
+        endif
+        return statistics
+    endfunction
+
+    function! s:FormatStatistics(statistics, before, pinned) abort
+        let parts = []
+        for [label, name, limit, unit] in [
+            \ ['VGPRs', 'USED_VGPRs', 'AVAILABLE_VGPRs', ''],
+            \ ['SGPRs', 'USED_SGPRs', 'AVAILABLE_SGPRs', ''],
+            \ ['Spills', 'SPILLS', '', ''],
+            \ ['Scratch', 'SCRATCH_MEM', '', ''],
+            \ ['Code', 'ISA_SIZE', '', ' bytes']]
+            if !has_key(a:statistics, name)
+                continue
+            endif
+            let value = a:statistics[name]
+            let change = value - get(a:before, name, value)
+            call add(parts, label . ' ' . value .
+                \ (has_key(a:statistics, limit) ? '/' . a:statistics[limit] : '') . unit .
+                \ (change == 0 ? '' : printf(' (%+d)', change)))
+        endfor
+        if empty(parts)
+            return []
+        endif
+        return ['; ' . join(parts, '   ') . (a:pinned ? '   [vs pinned]' : '')]
+    endfunction
+
+    function! s:SetBuffer(name, lines) abort
+        let buffer = bufadd(s:names[a:name])
+        if !bufloaded(buffer)
+            call setbufvar(buffer, '&buftype', 'nofile')
+            call setbufvar(buffer, '&swapfile', 0)
+            silent call bufload(buffer)
+            call setbufvar(buffer, '&bufhidden', 'hide')
+            call setbufvar(buffer, '&undolevels', -1)
+            call setbufvar(buffer, '&filetype', s:view.filetype)
+        endif
+        " Lines are replaced in place, as that keeps the view where it was.
+        call setbufvar(buffer, '&modifiable', 1)
+        call setbufline(buffer, 1, a:lines)
+        silent call deletebufline(buffer, len(a:lines) + 1, '$')
+        call setbufvar(buffer, '&modifiable', 0)
+    endfunction
+
+    function! s:ShowWindow(name, from, split) abort
+        if bufwinid(s:names[a:name]) >= 0
             return
         endif
-        let title = getbufline(s:isa_buffer, 1)[0]
-        if title !~# '^; OUTDATED '
-            call setbufvar(s:isa_buffer, '&modifiable', 1)
-            call setbufline(s:isa_buffer, 1, '; OUTDATED ' . title[2:])
-            call setbufvar(s:isa_buffer, '&modifiable', 0)
-        endif
+        let window = win_getid()
+        call win_gotoid(a:from)
+        execute 'keepalt' a:split 'split'
+        execute 'keepalt buffer' bufadd(s:names[a:name])
+        setlocal nowrap nofoldenable nospell
+        call win_gotoid(window)
     endfunction
 " }

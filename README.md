@@ -4,6 +4,8 @@ View the AMD ISA of the shader you're editing in a split, with the [Radeon GPU A
 
 - `:Rga` compiles the entry point under the cursor in the background, and finds its stage by itself.
 - `:RgaReplay` compiles again with the same options, and `:RgaAuto` does so each time you save.
+- The ISA starts with its register use, spills and code size, and how your last edit changed them.
+- `:RgaDiff` compares the ISA with that from before the edit, or from when you used `:RgaPin`.
 - Errors go to the quickfix list.
 
 ## Setup
@@ -18,6 +20,7 @@ let g:rga_path = 'C:/Tools/rga/rga.exe'
 let g:rga_asic = 'gfx1100'
 nmap <Leader>i <Plug>(rga)
 nmap <Leader>r <Plug>(rga-replay)
+nmap <Leader>d <Plug>(rga-diff)
 ```
 
 ## Usage

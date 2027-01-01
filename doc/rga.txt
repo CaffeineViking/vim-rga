@@ -45,8 +45,29 @@ COMMANDS                                                        *rga-commands*
                                                                     *:RgaAuto*
 :RgaAuto                Toggle compiling the buffer each time it's saved.
 
+                                                                    *:RgaDiff*
+:RgaDiff                Toggle showing the ISA from before the last change
+                        next to the current one, in |diff-mode|. It's updated
+                        as you compile. Small changes can make the compiler
+                        pick other registers, which gives a noisy diff.
+
+                                                                     *:RgaPin*
+:RgaPin                 Compare with the ISA that is shown now from here on,
+                        instead of with the one from before the last change.
+:RgaPin!                Stop doing that.
+
                                                                      *:RgaLog*
 :RgaLog                 Show the last command that was run, and its output.
+
+==============================================================================
+STATISTICS                                                    *rga-statistics*
+
+The ISA starts with the resources it uses, as reported by RGA: >
+    ; cs.hlsl: CSMain (cs_6_0, gfx1100)
+    ; VGPRs 20/256 (-4)   SGPRs 20/106   ...   Code 584 bytes (-32)
+<
+The changes are since the ISA was last different, or since |:RgaPin|. Each
+shader, entry point and GPU is compared separately, until Vim is closed.
 
 ==============================================================================
 SETTINGS                                                        *rga-settings*
@@ -68,6 +89,8 @@ g:rga_auto              Compile on save, for shaders which have been compiled
                         once. Default: 0
 g:rga_split             How to open the ISA. Default: 'vertical rightbelow'
 g:rga_quickfix          Open the quickfix window on errors. Default: 1
+g:rga_comments          Show the address and encoding of each instruction.
+                        Default: 0
 g:rga_filetype          Filetype of the ISA buffer. Default: 'rdna'
 
 To have different settings for each project: >
