@@ -21,9 +21,15 @@ Put this in your |vimrc|, where the mapping is just a suggestion: >
 COMMAND                                                          *rga-command*
 
                                                                         *:Rga*
-:Rga [-stage={stage}] [-asic={asic}] [-model={model}] [{entry}] [-- {args}]
+:Rga [-stage={stage}] [-asic={asic}] [-model={model}] [-D{name}[={value}]]
+     [-I{directory}] [{entry}] [-- {args}]
                         Save and compile the shader, and show its ISA. Any
                         {args} are given to RGA as they are.
+
+                        Use -D as many times as needed, e.g. for permutations:
+                        -DSHADOWS -DSAMPLES=4. These are in addition to those
+                        of g:rga_defines, and replace any with the same name.
+                        The same goes for -I and g:rga_include_paths.
 
                         Without any arguments, the options from the last time
                         are used again. To go back to the defaults, give it

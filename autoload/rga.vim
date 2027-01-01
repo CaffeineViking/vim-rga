@@ -57,8 +57,11 @@ endfunction
             let candidates = map(copy(s:asics), '"-asic=" . v:val')
         elseif a:lead =~# '^-stage='
             let candidates = map(sort(keys(s:glsl_flags)), '"-stage=" . v:val')
+        elseif a:lead =~# '^-I'
+            let directories = getcompletion(substitute(a:lead[2:], '\\ ', ' ', 'g'), 'dir')
+            return map(directories, '"-I" . escape(tr(v:val, "\\", "/"), " ")')
         elseif a:lead =~# '^-'
-            let candidates = ['-asic=', '-stage=', '-model=']
+            let candidates = ['-asic=', '-stage=', '-model=', '-D', '-I']
         else
             let candidates = s:Language() ==# 'hlsl' ?
                 \ map(s:Functions(), 'v:val.name') : []
@@ -199,7 +202,7 @@ endfunction
     endfunction
 
     function! s:ParseArguments(arguments) abort
-        let given = {'args': []}
+        let given = {'args': [], 'defines': [], 'includes': []}
         let index = 0
         while index < len(a:arguments)
             let argument = a:arguments[index]
@@ -209,6 +212,10 @@ endfunction
                 break
             elseif !empty(option)
                 let given[option[1]] = option[2]
+            elseif argument =~# '^-D\h'
+                call add(given.defines, argument[2:])
+            elseif argument =~# '^-I.'
+                call add(given.includes, fnamemodify(expand(argument[2:]), ':p'))
             elseif argument =~# '^-' || has_key(given, 'entry')
                 throw 'RGA: unexpected argument ' . argument
             else
@@ -234,13 +241,18 @@ endfunction
         if empty(language)
             throw 'RGA: this is not an HLSL or GLSL shader'
         endif
-        let last = get(b:, 'rga_last', {'given': {'args': []}, 'entry': '', 'stage': ''})
+        let last = get(b:, 'rga_last', {'given': s:ParseArguments([]), 'entry': '', 'stage': ''})
         let given = empty(a:arguments) ? last.given : s:ParseArguments(a:arguments)
         let settings = language ==# 'hlsl' ?
             \ s:ResolveHlsl(given, last) : s:ResolveGlsl(given, last)
         let settings.language = language
         let settings.asic = get(given, 'asic', s:Option('asic'))
         let settings.args = given.args
+        " Those given to the command replace any with the same name.
+        let names = map(copy(given.defines), 'matchstr(v:val, "^\\w*")')
+        let settings.defines = filter(copy(s:Option('defines')),
+            \ 'index(names, matchstr(v:val, "^\\w*")) < 0') + given.defines
+        let settings.includes = given.includes + s:Option('include_paths')
         let settings.given = filter(copy(given), 'v:key !=# "entry" && v:key !=# "stage"')
         return settings
     endfunction
@@ -373,7 +385,7 @@ endfunction
 
     function! s:Arguments(run, args) abort
         let settings = a:run.settings
-        let includes = map(copy(s:Option('include_paths')),
+        let includes = map(copy(settings.includes),
             \ 'substitute(fnamemodify(expand(v:val), ":p"), "[/\\\\]$", "", "")')
         let generated = a:run.directory . '/generated'
         call mkdir(generated)
@@ -382,7 +394,7 @@ endfunction
 
         if settings.language ==# 'glsl'
             let name = 'shader.' . settings.model
-            call s:CopyGlsl(a:run, a:run.source, name, includes, s:Option('defines'))
+            call s:CopyGlsl(a:run, a:run.source, name, includes, settings.defines)
             return ['-s', 'vk-offline', '--' . settings.model,
                 \ a:run.directory . '/' . name] + output
         endif
@@ -398,7 +410,7 @@ endfunction
             let a:run.generated = generated
             let arguments += ['--autogen-dir', generated]
         endif
-        for define in s:Option('defines')
+        for define in settings.defines
             let arguments += ['-D', define]
         endfor
         for include in includes

@@ -25,6 +25,8 @@ nmap <Leader>r <Plug>(rga)
 :Rga                              " Entry point under the cursor.
 :Rga CSMain                       " A specific one.
 :Rga -asic=gfx1201 -model=6_6     " Another GPU and shader model.
+:Rga -DSHADOWS -DSAMPLES=4        " With defines.
+:Rga -I../include                 " With an include path.
 :Rga -stage=ps Shade              " When the stage can't be guessed.
 ```
 
