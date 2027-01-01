@@ -23,10 +23,7 @@ let s:asics = ['gfx1100', 'gfx1101', 'gfx1102', 'gfx1103', 'gfx1150',
     \ 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1200', 'gfx1201']
 
 let s:isa = 'rga://isa'
-
-let s:view = {}
 let s:run = {}
-let s:log = []
 let s:writing = 0
 
 " Settings can be given per buffer (b:rga_*) or globally (g:rga_*).
@@ -42,46 +39,17 @@ endfunction
 " Commands: {
     function! rga#Compile(...) abort
         try
-            call s:Start(rga#Resolve(a:000))
+            call s:Start(s:Resolve(a:000))
         catch /^RGA: /
             call s:Error(v:exception[5:])
         endtry
-    endfunction
-
-    function! rga#Replay() abort
-        if !exists('b:rga_last')
-            return rga#Compile()
-        endif
-        try
-            call s:Start(b:rga_last)
-        catch /^RGA: /
-            call s:Error(v:exception[5:])
-        endtry
-    endfunction
-
-    function! rga#ToggleAuto() abort
-        let b:rga_auto = !s:Option('auto')
-        echo 'RGA: compile on save is ' . (b:rga_auto ? 'on' : 'off')
-        if b:rga_auto
-            call rga#Replay()
-        endif
     endfunction
 
     " Only shaders that have been compiled once are recompiled when saved.
     function! rga#OnWrite() abort
         if !s:writing && exists('b:rga_last') && s:Option('auto')
-            call rga#Replay()
+            call rga#Compile()
         endif
-    endfunction
-
-    function! rga#ShowLog() abort
-        if empty(s:log)
-            return s:Error('nothing has been compiled yet')
-        endif
-        botright new
-        setlocal buftype=nofile bufhidden=wipe noswapfile nobuflisted
-        call setline(1, s:log)
-        setlocal nomodifiable
     endfunction
 
     function! rga#Complete(lead, line, position) abort
@@ -93,7 +61,7 @@ endfunction
             let candidates = ['-asic=', '-stage=', '-model=']
         else
             let candidates = s:Language() ==# 'hlsl' ?
-                \ map(rga#Functions(getline(1, '$')), 'v:val.name') : []
+                \ map(s:Functions(), 'v:val.name') : []
         endif
         return filter(candidates, 'stridx(v:val, a:lead) == 0')
     endfunction
@@ -122,10 +90,10 @@ endfunction
 
     " Finds HLSL function definitions, and the stage of those that look like an
     " entry point. This isn't a real parser, but is enough for most shaders.
-    function! rga#Functions(lines) abort
+    function! s:Functions() abort
         let lines = []
         let directive = 0
-        for line in a:lines
+        for line in getline(1, '$')
             let directive = directive || line =~# '^\s*#'
             call add(lines, directive ? '' : line)
             let directive = directive && line =~# '\\$'
@@ -230,8 +198,7 @@ endfunction
             \ '\C\%([VHDGPCMA]S\|\%(^\|_\)\zs[vhdgpcma]s\)\ze\%(_\w*\)\?$'))
     endfunction
 
-    " Turns the arguments of :Rga into everything needed to compile the buffer.
-    function! rga#Resolve(arguments) abort
+    function! s:ParseArguments(arguments) abort
         let given = {'args': []}
         let index = 0
         while index < len(a:arguments)
@@ -257,42 +224,50 @@ endfunction
             let given.stage = s:aliases[tolower(given.stage)]
         endif
 
+        return given
+    endfunction
+
+    " Finds everything needed to compile the buffer. Without any arguments, the
+    " options from the last time are used again.
+    function! s:Resolve(arguments) abort
         let language = s:Language()
         if empty(language)
             throw 'RGA: this is not an HLSL or GLSL shader'
         endif
-        let settings = language ==# 'hlsl' ? s:ResolveHlsl(given) : s:ResolveGlsl(given)
+        let last = get(b:, 'rga_last', {'given': {'args': []}, 'entry': '', 'stage': ''})
+        let given = empty(a:arguments) ? last.given : s:ParseArguments(a:arguments)
+        let settings = language ==# 'hlsl' ?
+            \ s:ResolveHlsl(given, last) : s:ResolveGlsl(given, last)
         let settings.language = language
         let settings.asic = get(given, 'asic', s:Option('asic'))
         let settings.args = given.args
+        let settings.given = filter(copy(given), 'v:key !=# "entry" && v:key !=# "stage"')
         return settings
     endfunction
 
-    function! s:ResolveHlsl(given) abort
-        let functions = rga#Functions(getline(1, '$'))
-        let entries = filter(copy(functions), '!empty(v:val.stage)')
-        let last = get(b:, 'rga_last', {})
-        let default = s:Option('entry')
-
-        " Without a name, prefer the entry point under the cursor, then the one
-        " used the last time, then the default one, and finally the first one.
+    function! s:ResolveHlsl(given, last) abort
+        let functions = s:Functions()
         let entry = get(a:given, 'entry', '')
+        let stage = get(a:given, 'stage', '')
+
+        " Without a name, use the entry point that the cursor is in, or else the
+        " one from the last time, or else the first one in the file.
         if empty(entry)
-            let below = filter(copy(entries),
-                \ 'v:val.first <= line(".") && line(".") <= v:val.last')
-            let defined = !empty(filter(copy(functions), 'v:val.name ==# default'))
-            let entry = !empty(below) ? below[0].name :
-                \ has_key(last, 'entry') ? last.entry :
-                \ defined || empty(entries) ? default : entries[0].name
+            let default = s:Option('entry')
+            let inside = filter(copy(functions), '(!empty(stage) || !empty(v:val.stage)) &&' .
+                \ ' v:val.first <= line(".") && line(".") <= v:val.last')
+            let entries = filter(copy(functions), 'v:val.name ==# default || !empty(v:val.stage)')
+            let entry = !empty(inside) ? inside[0].name :
+                \ !empty(a:last.entry) ? a:last.entry :
+                \ !empty(entries) ? entries[0].name : default
         endif
 
-        let stage = get(a:given, 'stage', '')
         if empty(stage)
-            let match = filter(copy(entries), 'v:val.name ==# entry')
-            let stage = !empty(match) ? match[0].stage : s:FileStage()
+            let same = filter(copy(functions), 'v:val.name ==# entry')
+            let stage = empty(same) ? '' : same[0].stage
         endif
-        if empty(stage) && get(last, 'entry', '') ==# entry
-            let stage = last.stage
+        if empty(stage)
+            let stage = a:last.entry ==# entry ? a:last.stage : s:FileStage()
         endif
         if empty(stage)
             throw 'RGA: unknown stage for ' . entry . ', use e.g. :Rga -stage=ps ' . entry
@@ -307,19 +282,11 @@ endfunction
         return {'entry': entry, 'stage': stage, 'model': stage . '_' . model}
     endfunction
 
-    function! s:ResolveGlsl(given) abort
+    function! s:ResolveGlsl(given, last) abort
         if get(a:given, 'entry', 'main') !=# 'main'
             throw 'RGA: the entry point of GLSL shaders is always main'
         endif
-        let stage = get(a:given, 'stage', s:FileStage())
-        if empty(stage)
-            let text = join(getline(1, '$'), "\n")
-            let pragma = matchstr(text, '#pragma\s\+shader_stage(\zs\w\+')
-            let stage = has_key(s:aliases, pragma) ? s:aliases[pragma] :
-                \ text =~# '\<local_size_[xyz]\>' ? 'cs' :
-                \ text =~# '\<gl_Position\s*=' ? 'vs' :
-                \ get(get(b:, 'rga_last', {}), 'stage', '')
-        endif
+        let stage = get(a:given, 'stage', empty(a:last.stage) ? s:FileStage() : a:last.stage)
         if empty(stage)
             throw 'RGA: unknown stage, use e.g. :Rga -stage=frag'
         endif
@@ -500,37 +467,46 @@ endfunction
             return
         endif
 
-        let log = filereadable(directory . '/log') ? s:Read(directory . '/log') : []
-        let s:log = [join(a:run.command), ''] + log
+        let log = s:Read(directory . '/log')
         " RGA exits with 0 even if it fails, so look for what it has written.
-        let isa = []
+        let parts = []
         for file in sort(glob(directory . '/*.isa', 1, 1))
             if has_key(a:run, 'generated') && file =~# '_vert\.isa$'
                 continue
             endif
-            let statistics = fnamemodify(file, ':r') . '.csv'
-            call add(isa, {'name': fnamemodify(file, ':t:r'), 'lines': s:Read(file),
-                \ 'statistics': filereadable(statistics) ? s:ParseStatistics(s:Read(statistics)) : {}})
+            let lines = s:Read(file)
+            if !a:run.comments
+                " The address and encoding, as labels are used for branches.
+                call map(lines, 'substitute(v:val, "\\s*// \\x\\{12}:.*$", "", "")')
+            endif
+            let name = fnamemodify(file, ':r')
+            let statistics = s:FormatStatistics(s:ParseStatistics(s:Read(name . '.csv')))
+            call add(parts, ['; ' . fnamemodify(name, ':t')] + statistics + [''] + lines)
         endfor
 
-        let retry = empty(isa) ? s:RetryCommand(a:run, log) : []
+        let retry = empty(parts) ? s:RetryCommand(a:run, log) : []
         if !empty(retry)
             call s:Launch(a:run, retry)
             return
         endif
 
-        let items = rga#ParseLog(log, a:run.source, a:run.copies, empty(isa))
+        let items = rga#ParseLog(log, a:run.source, a:run.copies, empty(parts))
         call delete(directory, 'rf')
 
         let settings = a:run.settings
         let title = printf('%s: %s (%s, %s)', fnamemodify(a:run.source, ':t'),
             \ settings.entry, settings.model, settings.asic)
-        if empty(isa)
+        if empty(parts)
             call s:MarkOutdated()
             call s:ShowItems(items, a:run.quickfix)
             call s:Error('failed to compile ' . title)
         else
-            call s:ShowIsa(a:run, title, isa)
+            " The name of each part is only needed if there are several of them.
+            let lines = ['; ' . title]
+            for part in parts
+                let lines += len(parts) > 1 ? part : part[1:]
+            endfor
+            call s:ShowIsa(a:run, lines)
             call s:ShowItems(items, 0)
             redraw
             echo printf('RGA: %s in %.2f s%s', title, reltimefloat(reltime(a:run.start)),
@@ -542,7 +518,8 @@ endfunction
     endfunction
 
     function! s:Read(file) abort
-        return map(readfile(a:file), 'substitute(v:val, "\r$", "", "")')
+        return filereadable(a:file) ?
+            \ map(readfile(a:file), 'substitute(v:val, "\r$", "", "")') : []
     endfunction
 " }
 
@@ -608,38 +585,40 @@ endfunction
         endif
     endfunction
 
-    function! s:ShowIsa(run, title, isa) abort
-        let s:view = {'title': a:title, 'isa': a:isa, 'outdated': 0,
-            \ 'comments': a:run.comments, 'filetype': a:run.filetype}
-        call s:Render()
-        call s:ShowWindow(a:run.window, a:run.split)
+    function! s:ShowIsa(run, lines) abort
+        let buffer = bufadd(s:isa)
+        if !bufloaded(buffer)
+            call setbufvar(buffer, '&buftype', 'nofile')
+            call setbufvar(buffer, '&swapfile', 0)
+            silent call bufload(buffer)
+            call setbufvar(buffer, '&bufhidden', 'hide')
+            call setbufvar(buffer, '&undolevels', -1)
+            call setbufvar(buffer, '&filetype', a:run.filetype)
+        endif
+        " Lines are replaced in place, as that keeps the cursor where it was.
+        call setbufvar(buffer, '&modifiable', 1)
+        call setbufline(buffer, 1, a:lines)
+        silent call deletebufline(buffer, len(a:lines) + 1, '$')
+        call setbufvar(buffer, '&modifiable', 0)
+
+        if bufwinid(s:isa) < 0
+            let window = win_getid()
+            call win_gotoid(a:run.window)
+            execute 'keepalt' a:run.split 'split'
+            execute 'keepalt buffer' buffer
+            setlocal nowrap nofoldenable nospell
+            call win_gotoid(window)
+        endif
     endfunction
 
     " Old ISA is kept when compilation fails, but shouldn't be mistaken for new.
     function! s:MarkOutdated() abort
-        if !empty(s:view)
-            let s:view.outdated = 1
-            call s:Render()
+        let title = bufloaded(s:isa) ? getbufline(s:isa, 1)[0] : ''
+        if title =~# '^; ' && title !~# '^; OUTDATED '
+            call setbufvar(s:isa, '&modifiable', 1)
+            call setbufline(s:isa, 1, '; OUTDATED ' . title[2:])
+            call setbufvar(s:isa, '&modifiable', 0)
         endif
-    endfunction
-
-    function! s:Render() abort
-        call s:SetIsa(['; ' . (s:view.outdated ? 'OUTDATED ' : '') . s:view.title]
-            \ + s:Format(s:view.isa))
-    endfunction
-
-    function! s:Format(isa) abort
-        let lines = []
-        for part in a:isa
-            if len(a:isa) > 1
-                let lines += ['; ' . part.name]
-            endif
-            let lines += s:FormatStatistics(part.statistics) + ['']
-            " These are the address and encoding, labels are used for branches.
-            let lines += s:view.comments ? part.lines :
-                \ map(copy(part.lines), 'substitute(v:val, "\\s*// \\x\\{12}:.*$", "", "")')
-        endfor
-        return lines
     endfunction
 
     " Turns a header and a line of values into a dictionary.
@@ -675,34 +654,5 @@ endfunction
                 \ (has_key(a:statistics, limit) ? '/' . a:statistics[limit] : '') . unit)
         endfor
         return empty(parts) ? [] : ['; ' . join(parts, '   ')]
-    endfunction
-
-    function! s:SetIsa(lines) abort
-        let buffer = bufadd(s:isa)
-        if !bufloaded(buffer)
-            call setbufvar(buffer, '&buftype', 'nofile')
-            call setbufvar(buffer, '&swapfile', 0)
-            silent call bufload(buffer)
-            call setbufvar(buffer, '&bufhidden', 'hide')
-            call setbufvar(buffer, '&undolevels', -1)
-            call setbufvar(buffer, '&filetype', s:view.filetype)
-        endif
-        " Lines are replaced in place, as that keeps the view where it was.
-        call setbufvar(buffer, '&modifiable', 1)
-        call setbufline(buffer, 1, a:lines)
-        silent call deletebufline(buffer, len(a:lines) + 1, '$')
-        call setbufvar(buffer, '&modifiable', 0)
-    endfunction
-
-    function! s:ShowWindow(from, split) abort
-        if bufwinid(s:isa) >= 0
-            return
-        endif
-        let window = win_getid()
-        call win_gotoid(a:from)
-        execute 'keepalt' a:split 'split'
-        execute 'keepalt buffer' bufadd(s:isa)
-        setlocal nowrap nofoldenable nospell
-        call win_gotoid(window)
     endfunction
 " }

@@ -7,12 +7,8 @@ endif
 let g:loaded_rga = 1
 
 command! -nargs=* -complete=customlist,rga#Complete Rga call rga#Compile(<f-args>)
-command! RgaReplay call rga#Replay()
-command! RgaAuto call rga#ToggleAuto()
-command! RgaLog call rga#ShowLog()
 
 nnoremap <silent> <Plug>(rga) :<C-U>Rga<CR>
-nnoremap <silent> <Plug>(rga-replay) :<C-U>RgaReplay<CR>
 
 augroup rga
     autocmd!

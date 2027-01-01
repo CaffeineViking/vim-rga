@@ -13,22 +13,25 @@ shows its ISA in a split. You need:
   This was tested with RGA 2.15.1. HLSL only works on Windows.
 - Optionally https://github.com/CaffeineViking/rdna.vim to highlight the ISA.
 
-Put this in your |vimrc| (the mappings are suggestions, there are no defaults): >
+Put this in your |vimrc|, where the mapping is just a suggestion: >
     let g:rga_path = 'C:/Tools/rga/rga.exe'
-    nmap <Leader>i <Plug>(rga)
-    nmap <Leader>r <Plug>(rga-replay)
+    nmap <Leader>r <Plug>(rga)
 <
 ==============================================================================
-COMMANDS                                                        *rga-commands*
+COMMAND                                                          *rga-command*
 
                                                                         *:Rga*
 :Rga [-stage={stage}] [-asic={asic}] [-model={model}] [{entry}] [-- {args}]
                         Save and compile the shader, and show its ISA. Any
                         {args} are given to RGA as they are.
 
-                        Without {entry}, this is the entry point which is
-                        under the cursor, or else the last one used, or else
-                        |g:rga_entry|, or else the first one in the file.
+                        Without any arguments, the options from the last time
+                        are used again. To go back to the defaults, give it
+                        an {entry}.
+
+                        Without {entry}, this is the entry point which the
+                        cursor is in, or else the last one used, or else the
+                        first one in the file.
 
                         The stage is found with, in order: HLSL attributes,
                         the name of the entry point (e.g. CSMain or main_ps),
@@ -39,15 +42,10 @@ COMMANDS                                                        *rga-commands*
                         Errors go to the |quickfix| list. The old ISA is then
                         kept, but its first line says that it is OUTDATED.
 
-                                                                  *:RgaReplay*
-:RgaReplay              Compile again with the same options as the last time.
-
-                                                                    *:RgaAuto*
-:RgaAuto                Toggle compiling the buffer each time it's saved.
-
-                                                                     *:RgaLog*
-:RgaLog                 Show the last command that was run, and its output.
-
+                        Other output of RGA can be written to a file, e.g. the
+                        live registers at each instruction. Use a full path: >
+                            :Rga -- --livereg C:/temp/live.txt
+<
 ==============================================================================
 STATISTICS                                                    *rga-statistics*
 
@@ -66,8 +64,7 @@ g:rga_path              Path to the rga executable. Default: 'rga'
 g:rga_asic              GPU to compile for. Default: 'gfx1100'
 g:rga_model             HLSL shader model. Default: '6_0'. This is at least
                         6_5 for mesh shaders.
-                                                                 *g:rga_entry*
-g:rga_entry             Default entry point. Default: 'main'
+g:rga_entry             Entry point if none can be found. Default: 'main'
 g:rga_defines           List such as ['DEBUG', 'COUNT=4']. Default: []
 g:rga_include_paths     List of directories. Default: []
 g:rga_args              List of other arguments for RGA. Default: []
@@ -102,8 +99,6 @@ LIMITATIONS                                                  *rga-limitations*
   has no options for defines and include paths, so the plugin handles these by
   compiling a temporary copy of the shader and the files it includes. The
   extension GL_GOOGLE_include_directive is enabled if it uses #include.
-- HLSL functions are found with patterns, not with a real parser, so unusual
-  macros can confuse it. Give {entry} and {stage} if that happens.
 - SPIR-V, DirectX 11 and ray tracing aren't supported.
 
  vim:tw=78:ts=8:noet:ft=help:norl:
