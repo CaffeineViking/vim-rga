@@ -45,17 +45,6 @@ COMMANDS                                                        *rga-commands*
                                                                     *:RgaAuto*
 :RgaAuto                Toggle compiling the buffer each time it's saved.
 
-                                                                    *:RgaDiff*
-:RgaDiff                Toggle showing the ISA from before the last change
-                        next to the current one, in |diff-mode|. It's updated
-                        as you compile. Small changes can make the compiler
-                        pick other registers, which gives a noisy diff.
-
-                                                                     *:RgaPin*
-:RgaPin                 Compare with the ISA that is shown now from here on,
-                        instead of with the one from before the last change.
-:RgaPin!                Stop doing that.
-
                                                                      *:RgaLog*
 :RgaLog                 Show the last command that was run, and its output.
 
@@ -64,10 +53,9 @@ STATISTICS                                                    *rga-statistics*
 
 The ISA starts with the resources it uses, as reported by RGA: >
     ; cs.hlsl: CSMain (cs_6_0, gfx1100)
-    ; VGPRs 20/256 (-4)   SGPRs 20/106   ...   Code 584 bytes (-32)
+    ; VGPRs 20/256   SGPRs 20/106   Spills 0   Scratch 0   Code 576 bytes
 <
-The changes are since the ISA was last different, or since |:RgaPin|. Each
-shader, entry point and GPU is compared separately, until Vim is closed.
+Values that RGA doesn't report are left out.
 
 ==============================================================================
 SETTINGS                                                        *rga-settings*
@@ -112,8 +100,8 @@ LIMITATIONS                                                  *rga-limitations*
 <  See the output of "rga -s dx12 -h". GLSL doesn't have this problem.
 - GLSL uses the Vulkan offline mode of RGA, which only has RDNA3 and later. It
   has no options for defines and include paths, so the plugin handles these by
-  compiling a temporary copy of the shader and the files it includes. #include
-  needs the GLSL extension GL_GOOGLE_include_directive.
+  compiling a temporary copy of the shader and the files it includes. The
+  extension GL_GOOGLE_include_directive is enabled if it uses #include.
 - HLSL functions are found with patterns, not with a real parser, so unusual
   macros can confuse it. Give {entry} and {stage} if that happens.
 - SPIR-V, DirectX 11 and ray tracing aren't supported.

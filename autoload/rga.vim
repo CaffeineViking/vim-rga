@@ -22,12 +22,9 @@ endfor
 let s:asics = ['gfx1100', 'gfx1101', 'gfx1102', 'gfx1103', 'gfx1150',
     \ 'gfx1151', 'gfx1152', 'gfx1153', 'gfx1200', 'gfx1201']
 
-let s:names = {'isa': 'rga://isa', 'before': 'rga://before'}
+let s:isa = 'rga://isa'
 
-" What is shown now, and what has been compiled for each shader, entry point
-" and GPU: the current result, the one before it, and optionally a pinned one.
 let s:view = {}
-let s:history = {}
 let s:run = {}
 let s:log = []
 let s:writing = 0
@@ -85,49 +82,6 @@ endfunction
         setlocal buftype=nofile bufhidden=wipe noswapfile nobuflisted
         call setline(1, s:log)
         setlocal nomodifiable
-    endfunction
-
-    " Later results are compared with the pinned one, instead of the one before.
-    function! rga#Pin(unpin) abort
-        if empty(s:view)
-            return s:Error('nothing has been compiled yet')
-        endif
-        let history = s:history[s:view.key]
-        if a:unpin
-            silent! unlet history.pinned
-        else
-            let history.pinned = history.current
-        endif
-        call s:Render()
-        echo 'RGA: ' . (a:unpin ? 'unpinned ' : 'pinned ') . s:view.title
-    endfunction
-
-    function! rga#ToggleDiff() abort
-        if empty(s:view)
-            return s:Error('nothing has been compiled yet')
-        endif
-        let window = win_getid()
-        let before = bufwinid(s:names.before)
-        if before >= 0
-            call win_gotoid(before)
-            diffoff
-            close
-            if win_gotoid(bufwinid(s:names.isa))
-                diffoff
-                setlocal nowrap nofoldenable
-            endif
-        elseif empty(s:Baseline())
-            return s:Error('nothing to compare with yet, change the shader or use :RgaPin')
-        else
-            call s:ShowWindow('isa', window, s:view.split)
-            call s:ShowWindow('before', bufwinid(s:names.isa), 'vertical leftabove')
-            call s:Render()
-            for name in ['before', 'isa']
-                call win_gotoid(bufwinid(s:names[name]))
-                diffthis
-            endfor
-        endif
-        call win_gotoid(window)
     endfunction
 
     function! rga#Complete(lead, line, position) abort
@@ -271,7 +225,9 @@ endfunction
                 return s:aliases[tolower(part)]
             endif
         endfor
-        return s:NameStage(expand('%:t:r'))
+        " Also allows names such as ToneMapHDRCS.hlsl and LightGridCS_8.hlsl.
+        return tolower(matchstr(expand('%:t:r'),
+            \ '\C\%([VHDGPCMA]S\|\%(^\|_\)\zs[vhdgpcma]s\)\ze\%(_\w*\)\?$'))
     endfunction
 
     " Turns the arguments of :Rga into everything needed to compile the buffer.
@@ -415,7 +371,7 @@ endfunction
             \ 'comments': s:Option('comments'),
             \ 'filetype': s:Option('filetype'), 'start': reltime()}
 
-        call s:Launch(s:run, [exepath(path)] + s:Arguments(s:run) + args)
+        call s:Launch(s:run, [exepath(path)] + s:Arguments(s:run, args) + args)
     endfunction
 
     function! s:Launch(run, command) abort
@@ -429,10 +385,12 @@ endfunction
         endif
     endfunction
 
-    function! s:Arguments(run) abort
+    function! s:Arguments(run, args) abort
         let settings = a:run.settings
         let includes = map(copy(s:Option('include_paths')),
             \ 'substitute(fnamemodify(expand(v:val), ":p"), "[/\\\\]$", "", "")')
+        let generated = a:run.directory . '/generated'
+        call mkdir(generated)
         let output = ['-c', settings.asic, '--isa', a:run.directory . '/out.isa',
             \ '-a', a:run.directory . '/out.csv']
 
@@ -447,6 +405,13 @@ endfunction
         let arguments = ['-s', 'dx12'] + (s:Option('offline') ? ['--offline'] : [])
         let arguments += [stage, a:run.source, stage . '-entry', settings.entry]
         let arguments += [stage . '-model', settings.model] + output
+        " RGA makes up a vertex shader for pixel shaders, which isn't of interest
+        " in itself, but might need to be changed by s:RetryCommand().
+        if settings.stage ==# 'ps' && index(a:args, '--vs') < 0 &&
+            \ index(a:args, '--autogen-dir') < 0
+            let a:run.generated = generated
+            let arguments += ['--autogen-dir', generated]
+        endif
         for define in s:Option('defines')
             let arguments += ['-D', define]
         endfor
@@ -480,13 +445,47 @@ endfunction
             endfor
         endfor
 
-        if !empty(a:defines)
+        let added = map(copy(a:defines), '"#define " . ' .
+            \ '(v:val =~# "=" ? substitute(v:val, "=", " ", "") : v:val . " 1")')
+        " Other compilers, such as glslc, allow includes without asking for them.
+        if a:source ==# a:run.source && match(lines, '^\s*#\s*include\>') >= 0
+            call insert(added, '#extension GL_GOOGLE_include_directive : enable')
+        endif
+        if !empty(added)
             let first = match(lines, '^\s*#\s*version\>') + 1
-            let defines = map(copy(a:defines), '"#define " . ' .
-                \ '(v:val =~# "=" ? substitute(v:val, "=", " ", "") : v:val . " 1")')
-            call extend(lines, defines + ['#line ' . (first + 1)], first)
+            call extend(lines, added + ['#line ' . (first + 1)], first)
         endif
         call writefile(lines, a:run.directory . '/' . a:name)
+    endfunction
+
+    " Gives another command to run for failures that RGA itself is the cause of.
+    function! s:RetryCommand(run, log) abort
+        " If a graphics shader has an error then RGA only complains about not
+        " having a .gpso file. Giving it an empty one shows the actual error.
+        if index(a:run.command, '--gpso') < 0 &&
+            \ match(a:log, '\.gpso file must be provided') >= 0
+            let state = a:run.directory . '/empty.gpso'
+            call writefile([], state)
+            return a:run.command + ['--gpso', state]
+        endif
+
+        " The vertex shader that RGA makes up for a pixel shader needs an input
+        " layout, but many root signatures don't allow that. Use the vertex ID
+        " as the input instead, as the ISA of the pixel shader stays the same.
+        if has_key(a:run, 'generated') && index(a:run.command, '--vs') < 0 &&
+            \ match(a:log, 'graphics pipeline creation failed') >= 0
+            let files = glob(a:run.generated . '/*vs.hlsl', 1, 1)
+            let lines = empty(files) ? [] : s:Read(files[0])
+            let main = match(lines, '^void main(VsInput input, ')
+            if main >= 0
+                let lines[main] = substitute(lines[main], 'VsInput input', 'uint id : SV_VertexID', '')
+                call insert(lines, '    VsInput input = (VsInput)(float)id;', main + 2)
+                let shader = a:run.directory . '/vertex.hlsl'
+                call writefile(lines, shader)
+                return a:run.command + ['--vs', shader, '--vs-entry', 'main', '--vs-model', 'vs_6_0']
+            endif
+        endif
+        return []
     endfunction
 
     function! s:OnExit(run, job, status) abort
@@ -506,17 +505,17 @@ endfunction
         " RGA exits with 0 even if it fails, so look for what it has written.
         let isa = []
         for file in sort(glob(directory . '/*.isa', 1, 1))
+            if has_key(a:run, 'generated') && file =~# '_vert\.isa$'
+                continue
+            endif
             let statistics = fnamemodify(file, ':r') . '.csv'
             call add(isa, {'name': fnamemodify(file, ':t:r'), 'lines': s:Read(file),
                 \ 'statistics': filereadable(statistics) ? s:ParseStatistics(s:Read(statistics)) : {}})
         endfor
 
-        " If a graphics shader has an error then RGA only complains about not
-        " having a .gpso file. Giving it an empty one shows the actual error.
-        if empty(isa) && index(a:run.command, '--gpso') < 0 &&
-            \ match(log, '\.gpso file must be provided') >= 0
-            call writefile([], directory . '/empty.gpso')
-            call s:Launch(a:run, a:run.command + ['--gpso', directory . '/empty.gpso'])
+        let retry = empty(isa) ? s:RetryCommand(a:run, log) : []
+        if !empty(retry)
+            call s:Launch(a:run, retry)
             return
         endif
 
@@ -610,21 +609,10 @@ endfunction
     endfunction
 
     function! s:ShowIsa(run, title, isa) abort
-        let settings = a:run.settings
-        let key = join([tolower(tr(a:run.source, '\', '/')), settings.entry,
-            \ settings.stage, settings.asic], '|')
-        let history = get(s:history, key, {})
-        let s:history[key] = history
-        " Compiling without changing anything shouldn't lose what was before.
-        if has_key(history, 'current') && history.current !=# a:isa
-            let history.previous = history.current
-        endif
-        let history.current = a:isa
-
-        let s:view = {'key': key, 'title': a:title, 'outdated': 0, 'split': a:run.split,
+        let s:view = {'title': a:title, 'isa': a:isa, 'outdated': 0,
             \ 'comments': a:run.comments, 'filetype': a:run.filetype}
         call s:Render()
-        call s:ShowWindow('isa', a:run.window, a:run.split)
+        call s:ShowWindow(a:run.window, a:run.split)
     endfunction
 
     " Old ISA is kept when compilation fails, but shouldn't be mistaken for new.
@@ -635,34 +623,18 @@ endfunction
         endif
     endfunction
 
-    function! s:Baseline() abort
-        let history = s:history[s:view.key]
-        return get(history, 'pinned', get(history, 'previous', []))
-    endfunction
-
     function! s:Render() abort
-        let history = s:history[s:view.key]
-        let baseline = s:Baseline()
-        let pinned = has_key(history, 'pinned')
-        call s:SetBuffer('isa', ['; ' . (s:view.outdated ? 'OUTDATED ' : '') . s:view.title]
-            \ + s:Format(history.current, baseline, pinned))
-        if bufwinid(s:names.before) >= 0
-            let title = empty(baseline) ? '; NOTHING BEFORE ' :
-                \ pinned ? '; PINNED ' : '; BEFORE '
-            call s:SetBuffer('before', [title . s:view.title] + s:Format(baseline, [], 0))
-            diffupdate
-        endif
+        call s:SetIsa(['; ' . (s:view.outdated ? 'OUTDATED ' : '') . s:view.title]
+            \ + s:Format(s:view.isa))
     endfunction
 
-    function! s:Format(isa, baseline, pinned) abort
+    function! s:Format(isa) abort
         let lines = []
         for part in a:isa
-            let same = filter(copy(a:baseline), 'v:val.name ==# part.name')
-            let before = empty(same) ? {} : same[0].statistics
             if len(a:isa) > 1
                 let lines += ['; ' . part.name]
             endif
-            let lines += s:FormatStatistics(part.statistics, before, a:pinned) + ['']
+            let lines += s:FormatStatistics(part.statistics) + ['']
             " These are the address and encoding, labels are used for branches.
             let lines += s:view.comments ? part.lines :
                 \ map(copy(part.lines), 'substitute(v:val, "\\s*// \\x\\{12}:.*$", "", "")')
@@ -688,7 +660,7 @@ endfunction
         return statistics
     endfunction
 
-    function! s:FormatStatistics(statistics, before, pinned) abort
+    function! s:FormatStatistics(statistics) abort
         let parts = []
         for [label, name, limit, unit] in [
             \ ['VGPRs', 'USED_VGPRs', 'AVAILABLE_VGPRs', ''],
@@ -699,20 +671,14 @@ endfunction
             if !has_key(a:statistics, name)
                 continue
             endif
-            let value = a:statistics[name]
-            let change = value - get(a:before, name, value)
-            call add(parts, label . ' ' . value .
-                \ (has_key(a:statistics, limit) ? '/' . a:statistics[limit] : '') . unit .
-                \ (change == 0 ? '' : printf(' (%+d)', change)))
+            call add(parts, label . ' ' . a:statistics[name] .
+                \ (has_key(a:statistics, limit) ? '/' . a:statistics[limit] : '') . unit)
         endfor
-        if empty(parts)
-            return []
-        endif
-        return ['; ' . join(parts, '   ') . (a:pinned ? '   [vs pinned]' : '')]
+        return empty(parts) ? [] : ['; ' . join(parts, '   ')]
     endfunction
 
-    function! s:SetBuffer(name, lines) abort
-        let buffer = bufadd(s:names[a:name])
+    function! s:SetIsa(lines) abort
+        let buffer = bufadd(s:isa)
         if !bufloaded(buffer)
             call setbufvar(buffer, '&buftype', 'nofile')
             call setbufvar(buffer, '&swapfile', 0)
@@ -728,14 +694,14 @@ endfunction
         call setbufvar(buffer, '&modifiable', 0)
     endfunction
 
-    function! s:ShowWindow(name, from, split) abort
-        if bufwinid(s:names[a:name]) >= 0
+    function! s:ShowWindow(from, split) abort
+        if bufwinid(s:isa) >= 0
             return
         endif
         let window = win_getid()
         call win_gotoid(a:from)
         execute 'keepalt' a:split 'split'
-        execute 'keepalt buffer' bufadd(s:names[a:name])
+        execute 'keepalt buffer' bufadd(s:isa)
         setlocal nowrap nofoldenable nospell
         call win_gotoid(window)
     endfunction
