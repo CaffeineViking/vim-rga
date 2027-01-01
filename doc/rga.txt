@@ -33,10 +33,12 @@ COMMAND                                                          *rga-command*
                         cursor is in, or else the last one used, or else the
                         first one in the file.
 
-                        The stage is found with, in order: HLSL attributes,
+                        The stage of HLSL is found with, in order: attributes,
                         the name of the entry point (e.g. CSMain or main_ps),
                         its return semantic, and the name of the file (e.g.
-                        blur.cs.hlsl or blur.comp). Use {stage} if that isn't
+                        blur.cs.hlsl). For GLSL it's the name of the file
+                        (e.g. blur.comp), and then things that only one stage
+                        has, such as local_size_x. Use {stage} if that isn't
                         enough, with either HLSL or GLSL names (ps or frag).
 
                         Errors go to the |quickfix| list. The old ISA is then

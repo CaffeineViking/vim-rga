@@ -282,11 +282,30 @@ endfunction
         return {'entry': entry, 'stage': stage, 'model': stage . '_' . model}
     endfunction
 
+    " Finds the stage with the things in GLSL that only some stages can have. The
+    " order matters, as e.g. mesh shaders also have a local size.
+    function! s:GlslStage() abort
+        let text = substitute(join(getline(1, '$'), "\n"),
+            \ '//[^\n]*\|/\*\_.\{-}\*/', ' ', 'g')
+        for [clue, stage] in [
+            \ ['max_primitives', 'ms'], ['EmitMeshTasks\w*', 'as'],
+            \ ['local_size_[xyz]\w*', 'cs'], ['max_vertices', 'gs'],
+            \ ['vertices\s*=\s*\w\+\s*)\s*out', 'hs'], ['gl_TessCoord', 'ds'],
+            \ ['\%(gl_Frag\w\+\|early_fragment_tests\|discard\)', 'ps'],
+            \ ['\%(gl_VertexI\w\+\|gl_Position\)', 'vs']]
+            if text =~# '\<' . clue . '\>'
+                return stage
+            endif
+        endfor
+        return ''
+    endfunction
+
     function! s:ResolveGlsl(given, last) abort
         if get(a:given, 'entry', 'main') !=# 'main'
             throw 'RGA: the entry point of GLSL shaders is always main'
         endif
         let stage = get(a:given, 'stage', empty(a:last.stage) ? s:FileStage() : a:last.stage)
+        let stage = empty(stage) ? s:GlslStage() : stage
         if empty(stage)
             throw 'RGA: unknown stage, use e.g. :Rga -stage=frag'
         endif
