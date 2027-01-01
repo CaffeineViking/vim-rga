@@ -1,0 +1,98 @@
+*rga.txt*  View the AMD ISA of a shader with the Radeon GPU Analyzer
+
+Author:  Erik S. V. Jansson <caffeineviking@gmail.com>
+
+==============================================================================
+INTRODUCTION                                                             *rga*
+
+Compiles the HLSL or GLSL shader in the current buffer in the background, and
+shows its ISA in a split. You need:
+
+- Vim 8.2 or later with |+job|. Neovim isn't supported.
+- RGA, from https://github.com/GPUOpen-Tools/radeon_gpu_analyzer/releases.
+  This was tested with RGA 2.15.1. HLSL only works on Windows.
+- Optionally https://github.com/CaffeineViking/rdna.vim to highlight the ISA.
+
+Put this in your |vimrc| (the mappings are suggestions, there are no defaults): >
+    let g:rga_path = 'C:/Tools/rga/rga.exe'
+    nmap <Leader>i <Plug>(rga)
+    nmap <Leader>r <Plug>(rga-replay)
+<
+==============================================================================
+COMMANDS                                                        *rga-commands*
+
+                                                                        *:Rga*
+:Rga [-stage={stage}] [-asic={asic}] [-model={model}] [{entry}] [-- {args}]
+                        Save and compile the shader, and show its ISA. Any
+                        {args} are given to RGA as they are.
+
+                        Without {entry}, this is the entry point which is
+                        under the cursor, or else the last one used, or else
+                        |g:rga_entry|, or else the first one in the file.
+
+                        The stage is found with, in order: HLSL attributes,
+                        the name of the entry point (e.g. CSMain or main_ps),
+                        its return semantic, and the name of the file (e.g.
+                        blur.cs.hlsl or blur.comp). Use {stage} if that isn't
+                        enough, with either HLSL or GLSL names (ps or frag).
+
+                        Errors go to the |quickfix| list. The old ISA is then
+                        kept, but its first line says that it is OUTDATED.
+
+                                                                  *:RgaReplay*
+:RgaReplay              Compile again with the same options as the last time.
+
+                                                                    *:RgaAuto*
+:RgaAuto                Toggle compiling the buffer each time it's saved.
+
+                                                                     *:RgaLog*
+:RgaLog                 Show the last command that was run, and its output.
+
+==============================================================================
+SETTINGS                                                        *rga-settings*
+
+All of these can also be set for one buffer, with b: instead of g:.
+
+g:rga_path              Path to the rga executable. Default: 'rga'
+g:rga_asic              GPU to compile for. Default: 'gfx1100'
+g:rga_model             HLSL shader model. Default: '6_0'. This is at least
+                        6_5 for mesh shaders.
+                                                                 *g:rga_entry*
+g:rga_entry             Default entry point. Default: 'main'
+g:rga_defines           List such as ['DEBUG', 'COUNT=4']. Default: []
+g:rga_include_paths     List of directories. Default: []
+g:rga_args              List of other arguments for RGA. Default: []
+g:rga_offline           Use the driver that comes with RGA for HLSL, instead
+                        of the one that is installed. Default: 1
+g:rga_auto              Compile on save, for shaders which have been compiled
+                        once. Default: 0
+g:rga_split             How to open the ISA. Default: 'vertical rightbelow'
+g:rga_quickfix          Open the quickfix window on errors. Default: 1
+g:rga_filetype          Filetype of the ISA buffer. Default: 'rdna'
+
+To have different settings for each project: >
+    autocmd BufRead,BufNewFile */engine/shaders/*
+        \ let b:rga_include_paths = ['C:/engine/shaders/include'] |
+        \ let b:rga_defines = ['PLATFORM_PC=1']
+<
+The |User| autocommand RgaDone is triggered after each compilation.
+
+==============================================================================
+LIMITATIONS                                                  *rga-limitations*
+
+                                                               *rga-pipelines*
+- RGA can make up the rest of the pipeline for vertex, pixel, mesh and compute
+  shaders in HLSL. It can't for hull, domain, geometry and amplification, and
+  these need the other stages and a .gpso file, e.g.: >
+    :Rga GSMain -- --vs C:/a.hlsl --vs-entry VSMain --vs-model vs_6_0
+        \ --gpso C:/a.gpso
+<  See the output of "rga -s dx12 -h". GLSL doesn't have this problem.
+- GLSL uses the Vulkan offline mode of RGA, which only has RDNA3 and later. It
+  has no options for defines and include paths, so the plugin handles these by
+  compiling a temporary copy of the shader and the files it includes. #include
+  needs the GLSL extension GL_GOOGLE_include_directive.
+- HLSL functions are found with patterns, not with a real parser, so unusual
+  macros can confuse it. Give {entry} and {stage} if that happens.
+- SPIR-V, DirectX 11 and ray tracing aren't supported.
+
+ vim:tw=78:ts=8:noet:ft=help:norl:
